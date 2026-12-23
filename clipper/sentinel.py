@@ -11,7 +11,9 @@ import requests
 import yaml
 
 from .kick import live_info
+from .settings import all_streamers
 
+BLOCKED: set[str] = set()  # categories the watcher refuses anyway: do not start (and install) it for nothing
 ROOT = Path(__file__).resolve().parent.parent
 REPO = os.environ.get("GITHUB_REPOSITORY", "kesit-otomasyon/kick-clipper")
 
@@ -44,9 +46,12 @@ def current_streamers(last: list[str]) -> list[str]:
     try:
         r = requests.get(f"https://raw.githubusercontent.com/{REPO}/main/config.yaml", timeout=20)
         r.raise_for_status()
-        return yaml.safe_load(r.text)["streamers"]
+        cfg = yaml.safe_load(r.text)
+        BLOCKED.clear()
+        BLOCKED.update(cfg.get("blocked_categories", []))
+        return all_streamers(cfg)
     except Exception:
-        return last or yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))["streamers"]
+        return last or all_streamers(yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")))
 
 
 def dispatch(workflow: str, inputs: dict | None = None) -> bool:
@@ -64,7 +69,8 @@ def main():
         streamers = current_streamers(streamers)  # a streamer added to config.yaml is followed within a minute
         for who in streamers:
             try:
-                live = live_info(who) is not None
+                info = live_info(who)
+                live = info is not None and info["category"] not in BLOCKED
             except Exception:
                 continue  # Kick answered badly: ask again next minute
             if live != was_live.get(who):

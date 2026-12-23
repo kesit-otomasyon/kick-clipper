@@ -192,14 +192,26 @@ box_2d only for "overlay": the outer border of the webcam rectangle, normalized 
     return "overlay", box
 
 
-def for_clip(llm, raw: Path, last, log):
+def _inside(a, b) -> bool:
+    """Does box a lie (at least 90 %) inside box b?"""
+    ix = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    return ix * iy >= 0.9 * a[2] * a[3]
+
+
+def for_clip(llm, raw: Path, last, log, measured=None):
     """What render needs for this clip: a box, "whole", or None (no webcam). Looked for on the clip itself: the box
-    from the 30-minute check can be old. When the look fails, `last` is used."""
+    from the 30-minute check can be old. When the look fails, `last` is used.
+    measured: a box measured by hand; it wins over a found box inside it (a cut-off edge, e.g. half a head)."""
     try:
-        kind, box = layout(llm, frames([raw], per_video=6))
+        frs = frames([raw], per_video=6)
+        kind, box = layout(llm, frs)
     except Exception as e:
         log(f"kesitin kamerası sorulamadı, son bilinen kullanılıyor: {type(e).__name__}: {e}")
         return last
+    if measured and (kind == "overlay" and _inside(box, measured)
+                     or kind == "none" and people_in(frs, measured) * 3 >= len(frs) * 2):
+        kind, box = "overlay", list(measured)  # "none" with a face in the measured place: the webcam was overlooked
     log(f"kesitin düzeni: {kind} {box or ''}")
     return box if kind == "overlay" else "whole" if kind == "whole" else None
 

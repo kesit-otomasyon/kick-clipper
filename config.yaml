@@ -69,3 +69,30 @@ blocked_categories: [Slots & Casino, Slots, Casino, Gambling, Pools, Hot Tubs & 
 llm:
   gemini: [gemini-flash-latest, gemini-3.5-flash, gemini-flash-lite-latest]
   groq: openai/gpt-oss-120b
+
+# Yabancı yayıncılar -> ayrı İngilizce kanal (şu anki Screen Secrets). Burada yazmayan her ayar yukarıdakiyle aynıdır.
+abroad:
+  enabled: false                # kullanıcı "başlat" deyince true (credentials/token_abroad.json + YT_TOKEN_ABROAD gerekir)
+  lang: en
+  youtube_channel: abroad
+  follow_category: true         # yayın ortasında kumara geçilirse kesit alma, dönünce devam et
+  look_back: 300                # "bu an yüklendi mi" kontrolü son 300 videoya bakar (sınırsız yükleme)
+  streamers:
+    - xqc
+    - n3on
+    - deenthegreat
+    - asmongold
+    - iceposeidon
+  cams:
+    xqc: [0.0, 0.0, 0.229, 0.322]   # sol üst (24 Aralık 2026'da ölçüldü)
+  notify:
+    enabled: false
+  tiktok:
+    enabled: false
+  clips:
+    per_streamer_per_day: 1000  # kullanıcı sınır istemedi: iyi olan her an gider; durduran sadece YouTube'un kendi sınırı
+    per_day_total: 1000
+    pick_every_min: 2           # sıraya koyma yok, hazır olan iyi an hemen yüklenir
+    publish_delay_min: 5        # bekleme yok (24 Aralik 2026, kullanici karari); xQc'nin sayfasi 24 saat istiyor: sikayet gelirse 1440
+  viewer_clips:
+    per_run: 5

@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from . import cam, kick, notify, render, tiktok, youtube
+from . import cam, kick, notify, render, settings, tiktok, youtube
 from .chat import ChatMeter
 from .llm import LLM
 
@@ -120,7 +120,7 @@ def loudness(piece: Path) -> list[float]:
     return list(20 * np.log10(np.sqrt((a[:n * 8000].reshape(n, 8000) ** 2).mean(1)) + 1))
 
 
-def describe(llm: LLM, words, streamer: str, stream_title: str, category: str, frames=None) -> dict:
+def describe(llm: LLM, words, streamer: str, stream_title: str, category: str, frames=None, lang: str = "tr") -> dict:
     said = " ".join(w[2] for w in words)[:1500] or "(only shouting / laughing, no clear words)"
     seen = f"""
 The {len(frames)} images are frames from the start, middle and end of the clip: judge what is ON SCREEN.
@@ -130,24 +130,34 @@ ending screen, a paused game or menu, a sponsor ad or promo code, a still image,
 Give 7-10 when something is clearly happening (gameplay action, a strong reaction on the webcam, a funny scene).
 scene = what you see, one short English sentence.
 """ if frames else ""
-    return llm.json(f"""A moment from a live Kick stream by the Turkish streamer {streamer}
+    nation, tongue = ("Turkish", "Turkish") if lang == "tr" else ("English-speaking", "English")
+    tags = "Turkish/English" if lang == "tr" else "English"
+    # reaction streams: other people's videos on screen are the biggest copyright risk (English channel only)
+    others = "" if lang == "tr" else """
+6) third_party = true when the clip shows or plays SOMEBODY ELSE'S footage for more than a moment: a YouTube, TikTok
+   or news video being watched, a film, series, anime, sports broadcast, music video, trailer or another streamer's
+   video, or a song playing in the background. A game the streamer plays, a web page, chat, a still picture or the
+   streamer's own project is NOT third-party. third_party_what = what it is, in a few words ("" when false).
+   The title and hook may only claim what is really said or shown; do not invent facts or quotes."""
+    extra = "" if lang == "tr" else ', "third_party": true|false, "third_party_what": "..."'
+    return llm.json(f"""A moment from a live Kick stream by the {nation} streamer {streamer}
 (stream title: "{stream_title}", category: {category}). What was said:
 {said}
 {seen}
 1) Is it safe for YouTube? ok=false for: slurs or hate, sexual content, doxxing or private data, self-harm,
    gambling/casino, violence against real people. Normal swearing and game violence are fine.
    Never set ok=false because a game looks new, unreleased or fake: judge only what is said and shown.
-2) A Turkish hook shown on top for the first seconds: max 5 words, makes people stay, no swearing, no emojis.
+2) A hook in {tongue} shown on top for the first seconds: max 5 words, makes people stay, no swearing, no emojis.
    It must fit what is on screen.
-3) A Turkish YouTube title: max 55 chars, mentions {streamer}, ends with " #shorts", no swearing.
-4) 6-10 Turkish/English tags.
+3) A YouTube title in {tongue}: max 55 chars, mentions {streamer}, ends with " #shorts", no swearing.
+4) 6-10 {tags} tags.
 5) interest = 1-10: would a stranger who never watched this stream stop scrolling and watch to the end?
    Something must HAPPEN: a real joke or funny line, a big reaction (shouting, laughing hard), a fail, a surprise,
    an argument, a clutch play or a crazy game moment. Give 1-4 for plain gameplay (walking, driving, shopping,
    menus, cutscene dialogue alone), people just chatting calmly, or when the words make no sense without context.
-   Be strict: most moments of a long stream are 3-5.
+   Be strict: most moments of a long stream are 3-5.{others}
 Return JSON {{"ok": true|false, "reason": "...", "visual": 1-10, "interest": 1-10, "scene": "...", "hook": "...",
-"title": "...", "tags": ["..."]}}""", images=frames)
+"title": "...", "tags": ["..."]{extra}}}""", images=frames)
 
 
 def picture_ok(raw, c: dict) -> tuple[dict | None, str]:
@@ -178,8 +188,12 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
-    c = cfg["clips"]
     who = args.streamer
+    cfg = settings.for_streamer(cfg, who)
+    c = cfg["clips"]
+    if not cfg.get("enabled", True) and not args.dry_run:
+        log("yabancı yayıncı kanalı kapalı (config: abroad.enabled); sadece --dry-run ile denenebilir.")
+        return
     if who not in cfg["streamers"] and not args.dry_run:
         log(f"{who} izin verilen yayıncılar listesinde değil; sadece --dry-run ile denenebilir.")
         return
@@ -195,11 +209,12 @@ def main():
 
     w = Worker(cfg, who, info, started, args.dry_run)
     rec = Recorder(info["playback_url"], ROOT / "work" / who, who)
-    meter = ChatMeter(info["channel_id"]).start()
+    meter = ChatMeter(info["channel_id"], lang=cfg.get("lang", "tr")).start()
     db, walls = [], []          # dB per second and its wall-clock time
     last_clip, pending = 0.0, None
     deadline = time.time() + args.hours * 3600
     next_check, offline = time.time() + 120, 0
+    paused = False              # the streamer switched to a blocked category (casino) during the stream
     next_cam = time.time() + 90  # first look soon after the start, then every cam_every_min
 
     try:
@@ -236,6 +251,16 @@ def main():
                 if offline >= 2:
                     log("yayın bitti.")
                     break
+                if now and cfg.get("follow_category"):
+                    if now["category"] != info["category"]:
+                        log(f"kategori değişti: {info['category']} -> {now['category']}")
+                    info["category"] = now["category"]
+                    paused = now["category"] in cfg.get("blocked_categories", [])
+            if paused:
+                pending = None
+                last_clip = time.time()  # nothing from the blocked part, also not in the lead-in of the next clip
+                w.tick()
+                continue
 
             # a burst: the last 4 s are much louder than the last 2 minutes
             if pending is None and len(db) > 120:
@@ -296,7 +321,7 @@ class Worker:
         self.llm = LLM(cfg)
         self.out = ROOT / "out"
         self.out.mkdir(exist_ok=True)
-        uploads = [] if dry else youtube.recent_uploads(self.channel)
+        uploads = [] if dry else youtube.recent_uploads(self.channel, cfg.get("look_back", 50))
         self.done = youtube.moments_done(uploads)
         self.mine_today = sum(f"kick.com/{who}" in u["description"] for u in uploads[:youtube.uploads_today(uploads)])
         self.all_today = youtube.uploads_today(uploads)  # every upload today, live watch and viewer clips
@@ -366,9 +391,10 @@ class Worker:
             log(f"görüntü elendi ({sec} sn): {why_not}")
             raw.unlink(missing_ok=True)
             return
-        words = render.transcribe(raw)
+        lang = self.cfg.get("lang", "tr")
+        words = render.transcribe(raw, lang)
         try:
-            meta = describe(self.llm, words, who, info["title"], info["category"], seen["frames"])
+            meta = describe(self.llm, words, who, info["title"], info["category"], seen["frames"], lang)
         except RuntimeError as e:
             log(f"başlık yazılamadı: {e}")
             raw.unlink(missing_ok=True)
@@ -382,8 +408,14 @@ class Worker:
             log(f"görüntü elendi ({sec} sn): {weak}")
             raw.unlink(missing_ok=True)
             return
-        final = render.render(raw, self.out / f"{stamp}.mp4", words, meta.get("hook", ""), who,
-                              cam.for_clip(self.llm, raw, self.cam, log))
+        tight = raw
+        if lang != "tr":
+            tight, words = render.tighten(raw, self.out / f"{stamp}_t_raw.mp4", words)
+        final = render.render(tight, self.out / f"{stamp}.mp4", words, meta.get("hook", ""), who,
+                              cam.for_clip(self.llm, raw, self.cam, log,
+                                           self.cfg.get("cams", {}).get(who) if lang != "tr" else None), lang)
+        if tight != raw:
+            tight.unlink(missing_ok=True)
         raw.unlink(missing_ok=True)
         try:
             visual = float(meta.get("visual", 5))
@@ -398,9 +430,9 @@ class Worker:
             raw.unlink(missing_ok=True)
             return
         quality = round(m["strength"] * interest, 2)  # the picture already passed min_visual
-        title = meta.get("title") or f"{who} yayınından #shorts"
-        desc = (f"{who} canlı yayınından bir an ({info['category']}).\n"
-                f"Yayıncı: https://kick.com/{who}\n\n#{who} #kick #shorts\n\nmoment:{info['id']}:{sec}")
+        plain_title, desc = settings.texts(who, info["category"], lang)
+        title = meta.get("title") or plain_title
+        desc += f"moment:{info['id']}:{sec}"
         (self.out / f"{stamp}.json").write_text(json.dumps(
             {"title": title, "desc": desc, "trigger": m["why"], "quality": quality, **meta},
             ensure_ascii=False, indent=1), encoding="utf-8")
@@ -470,7 +502,7 @@ class Worker:
             self._drop([best] + rest)
             return
         if not self.dry:
-            uploads = youtube.recent_uploads(self.channel)
+            uploads = youtube.recent_uploads(self.channel, self.cfg.get("look_back", 50))
             self.done |= youtube.moments_done(uploads)
             if any(sid == self.info["id"] and abs(s - best["sec"]) < 60 for sid, s in self.done):
                 log("seçilen an bu arada yüklenmiş (izleyici kesiti), atlandı.")
@@ -483,7 +515,7 @@ class Worker:
                 return
             try:
                 vid = youtube.upload(self.channel, best["file"], best["title"], best["desc"], best["tags"],
-                                     self.c["publish_delay_min"])
+                                     self.c["publish_delay_min"], self.cfg.get("lang", "tr"))
             except Exception as e:
                 if not youtube.limit_hit(e):
                     raise

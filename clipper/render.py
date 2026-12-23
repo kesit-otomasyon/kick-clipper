@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FONTS = ROOT / "assets" / "fonts"
 FACE_MODEL = ROOT / "models" / "face_yunet.onnx"
 SWEARS = re.compile(r"\b(sik\w*|am[ıi]na?\w*|orospu\w*|piç\w*|göt\w*|yarra\w*|yarak\w*|siktir\w*|amk|aq|mk)\b", re.I)
+# English channel: swears are masked in captions, slurs never reach a caption (describe() rejects those clips)
+SWEARS_EN = re.compile(r"\b(\w*fuck\w*|\w*shit\w*|bitch\w*|asshole\w*|cunt\w*|dick\w*|pussy|bastard\w*)\b", re.I)
 _whisper = None
 
 
@@ -76,12 +78,12 @@ def find_facecam(src: Path, dur: float):
     return int(x), int(y), int(w), int(h)
 
 
-def transcribe(video: Path):
+def transcribe(video: Path, lang: str = "tr"):
     global _whisper
     if _whisper is None:
         from faster_whisper import WhisperModel
         _whisper = WhisperModel("small", device="cpu", compute_type="int8")
-    segs, _ = _whisper.transcribe(str(video), language="tr", word_timestamps=True, vad_filter=True)
+    segs, _ = _whisper.transcribe(str(video), language=lang, word_timestamps=True, vad_filter=True)
     return [(w.start, w.end, w.word.strip()) for s in segs for w in s.words if w.word.strip()]
 
 
@@ -93,12 +95,13 @@ def _t(t):
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def _clean(text: str) -> str:
-    text = SWEARS.sub(lambda m: m.group(0)[0] + "*" * (len(m.group(0)) - 1), text)
-    return tr_upper(text.replace("{", "(").replace("}", ")").replace("\\", "/"))
+def _clean(text: str, lang: str = "tr") -> str:
+    text = (SWEARS if lang == "tr" else SWEARS_EN).sub(lambda m: m.group(0)[0] + "*" * (len(m.group(0)) - 1), text)
+    text = text.replace("{", "(").replace("}", ")").replace("\\", "/")
+    return tr_upper(text) if lang == "tr" else text.upper()
 
 
-def write_ass(words, hook, credit, dur, path, cap_y, hook_y):
+def write_ass(words, hook, credit, dur, path, cap_y, hook_y, lang="tr"):
     lines = [f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -112,23 +115,70 @@ Style: Credit,Anton,50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text""",
-             f"Dialogue: 0,{_t(0)},{_t(min(dur, 4.5))},Hook,,0,0,0,,{_clean(hook)}",
-             f"Dialogue: 0,{_t(0)},{_t(dur)},Credit,,0,0,0,,{_clean(credit)}"]
+             f"Dialogue: 0,{_t(0)},{_t(min(dur, 4.5))},Hook,,0,0,0,,{_clean(hook, lang)}",
+             f"Dialogue: 0,{_t(0)},{_t(dur)},Credit,,0,0,0,,{_clean(credit, lang)}"]
+
+    def flush(chunk):
+        after = words.index(chunk[-1]) + 1
+        stop = words[after][0] if lang != "tr" and after < len(words) else 1e9  # two captions never overlap
+        for k, cw in enumerate(chunk):  # the word being spoken in yellow
+            parts = [("{\\c&H00D2FF&}" + _clean(c[2], lang) + "{\\c&HFFFFFF&}") if j == k else _clean(c[2], lang)
+                     for j, c in enumerate(chunk)]
+            end = chunk[k + 1][0] if k + 1 < len(chunk) else min(chunk[-1][1] + 0.15, stop)
+            lines.append(f"Dialogue: 0,{_t(cw[0])},{_t(end)},Cap,,0,0,0,,{' '.join(parts)}")
+
     chunk = []
     for w in words + [None]:
+        # English channel: a pause ends the caption, so old words never hang on screen
+        if lang != "tr" and w is not None and chunk and w[0] - chunk[-1][1] > 0.7:
+            flush(chunk)
+            chunk = []
         if w is not None:
             chunk.append(w)
         if chunk and (w is None or len(chunk) == 3 or w[2].endswith((".", "?", "!"))):
-            for k, cw in enumerate(chunk):  # the word being spoken in yellow
-                parts = [("{\\c&H00D2FF&}" + _clean(c[2]) + "{\\c&HFFFFFF&}") if j == k else _clean(c[2])
-                         for j, c in enumerate(chunk)]
-                end = chunk[k + 1][0] if k + 1 < len(chunk) else chunk[-1][1] + 0.15
-                lines.append(f"Dialogue: 0,{_t(cw[0])},{_t(end)},Cap,,0,0,0,,{' '.join(parts)}")
+            flush(chunk)
             chunk = []
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None) -> Path:
+def tighten(src: Path, out: Path, words, drop_db: float = 18.0, min_gap: float = 2.0):
+    """Cuts long quiet stretches (no words, far below the clip's loud parts). Returns (video, moved words)."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                         capture_output=True).stdout
+    a = np.frombuffer(raw, np.int16).astype(np.float32)
+    n = len(a) // 2000  # quarter seconds
+    if n < 20:
+        return src, words
+    db = 20 * np.log10(np.sqrt((a[:n * 2000].reshape(n, 2000) ** 2).mean(1)) + 1)
+    keep = db > np.percentile(db, 90) - drop_db
+    for w0, w1, _ in words:
+        keep[max(int(w0 * 4), 0):int(w1 * 4) + 1] = True
+    on = np.flatnonzero(keep)
+    if len(on) == 0:
+        return src, words
+    spans, total = [], n / 4
+    for k in on:
+        t0, t1 = max(k / 4 - 0.6, 0), min(k / 4 + 0.25 + 0.8, total)
+        if spans and t0 - spans[-1][1] < min_gap - 1.4:
+            spans[-1][1] = t1
+        else:
+            spans.append([t0, t1])
+    length = sum(b - a_ for a_, b in spans)
+    if length > total - 2 or length < 10:  # nothing worth cutting, or too little would be left
+        return src, words
+    vf = "".join(f"[0:v]trim={a_:.2f}:{b:.2f},setpts=PTS-STARTPTS[v{i}];[0:a]atrim={a_:.2f}:{b:.2f},asetpts=PTS-STARTPTS[a{i}];"
+                 for i, (a_, b) in enumerate(spans))
+    vf += "".join(f"[v{i}][a{i}]" for i in range(len(spans))) + f"concat=n={len(spans)}:v=1:a=1[v][a]"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-filter_complex", vf, "-map", "[v]", "-map", "[a]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", str(out)], check=True)
+    moved, before = [], 0.0
+    for a_, b in spans:
+        moved += [(w0 - a_ + before, w1 - a_ + before, t) for w0, w1, t in words if a_ <= w0 < b]
+        before += b - a_
+    return out, moved
+
+
+def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None, lang: str = "tr") -> Path:
     dur = duration(src)
     whole = cam_box == "whole"  # a video call or a page: nothing is cut off
     cam = None if whole else known_cam(src, dur, cam_box) if cam_box else find_facecam(src, dur)
@@ -151,18 +201,20 @@ def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None) 
         top = max(int(1080 * h / w) // 2 * 2, 200) if w > 2.2 * h else 700
         vf = (f"[0:v]split[a][b];[a]crop={w}:{h}:{x}:{y},scale=1080:{top}:force_original_aspect_ratio=increase,crop=1080:{top}[cam];"
               f"[b]scale=1080:{1920 - top}:force_original_aspect_ratio=increase,crop=1080:{1920 - top}:'{gx}':0[game];[cam][game]vstack[v]")
-        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1380, hook_y=top - 100 if top == 700 else top + 25)
+        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1380, hook_y=top - 100 if top == 700 else top + 25,
+                  lang=lang)
     elif whole:
         vf = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
               "boxblur=30:3,eq=brightness=-0.3[bg];[b]scale=1080:-2[all];[bg][all]overlay=0:(H-h)/2[v]")
-        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1330, hook_y=430)
+        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1330, hook_y=430, lang=lang)
     else:
         vf = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
               "boxblur=30:3,eq=brightness=-0.3[bg];[b]scale=1080:1300:force_original_aspect_ratio=increase,crop=1080:1300[game];[bg][game]overlay=0:300[v]")
-        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1350, hook_y=150)
+        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1350, hook_y=150, lang=lang)
     vf += f";[v]ass={ass.name}:fontsdir=fonts[out]"
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src.resolve()), "-filter_complex", vf, "-map", "[out]",
-                    "-map", "0:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac",
+                    "-map", "0:a", *([] if lang == "tr" else ["-af", "loudnorm=I=-14:TP=-1.5:LRA=11", "-ar", "48000"]),
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-c:a", "aac",
                     "-b:a", "160k", "-r", "30", out.name], check=True, cwd=out.parent)
     return out
 

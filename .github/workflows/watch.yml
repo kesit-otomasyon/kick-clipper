@@ -30,7 +30,7 @@ jobs:
       - id: s
         run: |
           if [ -n "${{ inputs.streamer }}" ]; then echo 'streamers=["${{ inputs.streamer }}"]' >> "$GITHUB_OUTPUT"
-          else echo "streamers=$(python3 -c 'import yaml,json;print(json.dumps(yaml.safe_load(open("config.yaml"))["streamers"]))')" >> "$GITHUB_OUTPUT"; fi
+          else echo "streamers=$(python3 -c 'import yaml,json;from clipper.settings import all_streamers;print(json.dumps(all_streamers(yaml.safe_load(open("config.yaml")))))')" >> "$GITHUB_OUTPUT"; fi
 
   watch:
     needs: list
@@ -94,9 +94,11 @@ jobs:
         if: steps.live.outputs.live == '1'
         env:
           YT_TOKEN_CLIPS: ${{ secrets.YT_TOKEN_CLIPS }}
+          YT_TOKEN_ABROAD: ${{ secrets.YT_TOKEN_ABROAD }}
         run: |
           mkdir -p credentials
           printf '%s' "$YT_TOKEN_CLIPS" > credentials/token_clips.json
+          if [ -n "$YT_TOKEN_ABROAD" ]; then printf '%s' "$YT_TOKEN_ABROAD" > credentials/token_abroad.json; fi
 
       - name: Watch and clip
         if: steps.live.outputs.live == '1'

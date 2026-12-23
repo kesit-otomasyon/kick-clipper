@@ -46,11 +46,19 @@ def _retry(channel: str, call, tries: int = 4):
 
 
 def recent_uploads(channel: str, n: int = 50) -> list[dict]:
-    """[{title, description, published}] of the newest uploads (1-2 quota units)."""
+    """[{title, description, published}] of the newest uploads (1 quota unit, +1 per 50)."""
     def call(yt):
         up = yt.channels().list(part="contentDetails", mine=True).execute()["items"][0]
         pl = up["contentDetails"]["relatedPlaylists"]["uploads"]
-        return yt.playlistItems().list(part="snippet", playlistId=pl, maxResults=n).execute().get("items", [])
+        got, page = [], None
+        while len(got) < n:  # YouTube gives at most 50 per page
+            r = yt.playlistItems().list(part="snippet", playlistId=pl, maxResults=min(n - len(got), 50),
+                                        **({"pageToken": page} if page else {})).execute()
+            got += r.get("items", [])
+            page = r.get("nextPageToken")
+            if not page:
+                break
+        return got
     items = _retry(channel, call)
     return [{"id": i["snippet"]["resourceId"]["videoId"], "title": i["snippet"]["title"],
              "description": i["snippet"].get("description", ""), "published": i["snippet"]["publishedAt"]}
@@ -73,10 +81,11 @@ def moments_done(uploads: list[dict]) -> set[tuple[str, int]]:
     return out
 
 
-def upload(channel: str, video: Path, title: str, description: str, tags: list[str], delay_min: int) -> str:
+def upload(channel: str, video: Path, title: str, description: str, tags: list[str], delay_min: int,
+           lang: str = "tr") -> str:
     publish = (datetime.now(timezone.utc) + timedelta(minutes=delay_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
     body = {"snippet": {"title": title[:100], "description": description[:4900], "tags": tags[:15],
-                        "categoryId": "20", "defaultLanguage": "tr", "defaultAudioLanguage": "tr"},
+                        "categoryId": "20", "defaultLanguage": lang, "defaultAudioLanguage": lang},
             "status": {"privacyStatus": "private", "publishAt": publish, "selfDeclaredMadeForKids": False,
                        "containsSyntheticMedia": False}}
     def call(yt):

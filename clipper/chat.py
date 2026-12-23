@@ -21,15 +21,19 @@ LAUGH_TEXT = re.compile(r"(?:a?h[ae]){3,}|(?:sj){2,}|(?:jsj)|(?:dsj)|\bxd+\b|\bl
                         r"[oö]ld[uü]m|kopt[uu]m|aaa+|ahsj|asdf|djs", re.I)
 WOW_TEXT = re.compile(r"ne olu|n[ae]p[ıi]yo|\bwtf\b|\bomg\b|yok art[ıi]k|vay|haha|\?{2,}|!{2,}|efsane|i[sş]te bu|"
                       r"rezil|\bga+l\b|go+l\b", re.I)
+EN_TEXT = re.compile(r"\blma+o+\b|\blmf+a+o+\b|\brofl\b|\bno+ (?:fucking )?wa+y+\b|\bholy+\b|\bwt+f+\b|\bom+g+\b|\bi'?m (?:dead|crying|dying)\b|"
+                     r"\binsane\b|\bbro+ what\b|\bwha+t+ the\b|\bcrazy+\b|^\s*(?:w+|l+)\s*$", re.I)  # only for English chats
 CLIP_TEXT = re.compile(r"\bkesit|\bclip\b|\bklip\b|kesitlik|klipl", re.I)
 
 
-def _kind(text: str) -> str:
+def _kind(text: str, lang: str = "tr") -> str:
     """'' (ordinary), 'hype' (laugh / shock / keysmash / shouting) or 'clip' (asks for a clip)."""
     t = text.strip()
     if CLIP_TEXT.search(t):
         return "clip"
     if LAUGH_EMOTES.search(t) or WOW_EMOTES.search(t) or LAUGH_TEXT.search(t) or WOW_TEXT.search(t):
+        return "hype"
+    if lang == "en" and EN_TEXT.search(t):
         return "hype"
     plain = re.sub(r"\[emote:[^\]]*\]", "", t)
     letters = [c for c in plain if c.isalpha()]
@@ -56,8 +60,8 @@ def _when(m: dict) -> float:
 class ChatMeter:
     """Background poller. `window(t0, t1)` -> stats of the chat between two wall-clock times."""
 
-    def __init__(self, channel_id: int, every: float = 1.5):
-        self.cid, self.every = channel_id, every
+    def __init__(self, channel_id: int, every: float = 1.5, lang: str = "tr"):
+        self.cid, self.every, self.lang = channel_id, every, lang
         self.msgs = deque(maxlen=20000)   # (time, user, kind)
         self.polls = deque(maxlen=4000)   # (wall, rate msgs/s or None, capped)
         self.seen = deque(maxlen=3000)
@@ -109,7 +113,7 @@ class ChatMeter:
             if len(self._seen) > len(self.seen):
                 self._seen = set(self.seen)
             user = (m.get("sender") or {}).get("id") or m.get("user_id")
-            self.msgs.append((t, user, _kind(text)))
+            self.msgs.append((t, user, _kind(text, self.lang)))
         capped = len(ms) >= 20 and new >= len(ms) - 1
         rate = None
         if len(times) >= 8:

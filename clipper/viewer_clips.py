@@ -13,7 +13,7 @@ from pathlib import Path
 import requests
 import yaml
 
-from . import cam, kick, notify, render, tiktok, youtube
+from . import cam, kick, notify, render, settings, tiktok, youtube
 from .llm import LLM
 from .watch import describe, log, picture_ok, visual_ok
 
@@ -69,10 +69,23 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    if args.streamer:
+        one = settings.for_streamer(cfg, args.streamer)
+        if not one.get("enabled", True) and not args.dry_run:
+            log("yabancı yayıncı kanalı kapalı (config: abroad.enabled).")
+            return
+        run(one, [args.streamer], args)
+        return
+    for group in settings.groups(cfg):  # each channel has its own streamers, language and limits
+        run(group, group["streamers"], args)
+
+
+def run(cfg: dict, streamers: list[str], args):
+    lang = cfg.get("lang", "tr")
     vc = cfg["viewer_clips"]
     c = cfg["clips"]
     channel = cfg["youtube_channel"]
-    uploads = [] if args.dry_run else youtube.recent_uploads(channel)
+    uploads = [] if args.dry_run else youtube.recent_uploads(channel, cfg.get("look_back", 50))
     done = {line.split(":", 1)[1].strip() for u in uploads for line in u["description"].splitlines()
             if line.startswith("clip:")}
     moments = youtube.moments_done(uploads)  # moments the live watcher (or an earlier clip) already uploaded
@@ -82,7 +95,7 @@ def main():
     out = ROOT / "out"
     out.mkdir(exist_ok=True)
 
-    for who in [args.streamer] if args.streamer else cfg["streamers"]:
+    for who in streamers:
         if total_left <= 0:
             log("günlük yükleme sınırı doldu.")
             break
@@ -125,10 +138,10 @@ def main():
                 raw.unlink(missing_ok=True)
                 done.add(k["id"])
                 continue
-            words = render.transcribe(raw)
+            words = render.transcribe(raw, lang)
             try:
                 meta = describe(llm, words, who, f"{info['title']} | kesit: {k.get('title', '')}", info["category"],
-                                seen["frames"])
+                                seen["frames"], lang)
             except RuntimeError as e:
                 log(f"başlık yazılamadı: {e}")
                 continue
@@ -153,13 +166,19 @@ def main():
                 done.add(k["id"])
                 continue
             log(f"görüntü {meta.get('visual')}/10: {meta.get('scene', '')}")
-            final = render.render(raw, out / f"{stamp}.mp4", words, meta.get("hook", ""), who,
-                                  cam.for_clip(llm, raw, cfg.get("cams", {}).get(who), log))
+            tight = raw
+            if lang != "tr":
+                tight, words = render.tighten(raw, out / f"{stamp}_t_raw.mp4", words)
+            final = render.render(tight, out / f"{stamp}.mp4", words, meta.get("hook", ""), who,
+                                  cam.for_clip(llm, raw, cfg.get("cams", {}).get(who), log,
+                                               cfg.get("cams", {}).get(who) if lang != "tr" else None), lang)
+            if tight != raw:
+                tight.unlink(missing_ok=True)
             raw.unlink(missing_ok=True)
-            title = meta.get("title") or f"{who} yayınından #shorts"
-            desc = (f"{who} canlı yayınından bir an ({info['category']}).\n"
-                    f"Yayıncı: https://kick.com/{who}\n\n#{who} #kick #shorts\n\nclip:{k['id']}\n"
-                    f"moment:{info['id']}:{sum(clip_seconds(k, info['started'])) // 2}")
+            plain_title, desc = settings.texts(who, info["category"], lang)
+            title = meta.get("title") or plain_title
+            desc += (f"clip:{k['id']}\n"
+                     f"moment:{info['id']}:{sum(clip_seconds(k, info['started'])) // 2}")
             (out / f"{stamp}.json").write_text(json.dumps({"title": title, "desc": desc, "kick_views": k.get("views"),
                                                            "kick_title": k.get("title"), **meta},
                                                           ensure_ascii=False, indent=1), encoding="utf-8")
@@ -167,7 +186,7 @@ def main():
                 log(f"[deneme] hazır: {final.name} | {title} | Kick'te {k.get('views')} izlenme")
             else:
                 try:
-                    vid = youtube.upload(channel, final, title, desc, meta.get("tags", []), c["publish_delay_min"])
+                    vid = youtube.upload(channel, final, title, desc, meta.get("tags", []), c["publish_delay_min"], lang)
                 except Exception as e:
                     if not youtube.limit_hit(e):
                         raise
