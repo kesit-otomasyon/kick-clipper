@@ -97,12 +97,7 @@ def main():
         raw = out / f"{stamp}_raw.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(a), "-i", src, "-t", str(b - a),
                         "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", str(raw)], check=True)
-        try:
-            box = cam.find(llm, cam.frames([raw], per_video=3), cfg.get("cams", {}).get(who))
-            log(f"kamera: {cam.where(box)} {box or ''}")
-        except Exception as e:
-            log(f"kamera kontrolü yapılamadı: {type(e).__name__}: {e}")
-            box = cfg.get("cams", {}).get(who)  # only when unsure; "no webcam" (full-screen camera) stays None
+        box = cam.for_clip(llm, raw, cfg.get("cams", {}).get(who), log)
         words = render.transcribe(raw)
         seen = render.look(raw)
         try:

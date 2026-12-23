@@ -130,7 +130,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
 
 def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None) -> Path:
     dur = duration(src)
-    cam = (cam_box and known_cam(src, dur, cam_box)) or find_facecam(src, dur)
+    whole = cam_box == "whole"  # a video call or a page: nothing is cut off
+    cam = None if whole else known_cam(src, dur, cam_box) if cam_box else find_facecam(src, dur)
     ass = out.with_suffix(".ass")
     fonts = out.parent / "fonts"  # relative: Windows drive colons break the ass filter
     if not fonts.exists():
@@ -149,6 +150,10 @@ def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None) 
         vf = (f"[0:v]split[a][b];[a]crop={w}:{h}:{x}:{y},scale=1080:700:force_original_aspect_ratio=increase,crop=1080:700[cam];"
               f"[b]scale=1080:1220:force_original_aspect_ratio=increase,crop=1080:1220:'{gx}':0[game];[cam][game]vstack[v]")
         write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1380, hook_y=600)
+    elif whole:
+        vf = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+              "boxblur=30:3,eq=brightness=-0.3[bg];[b]scale=1080:-2[all];[bg][all]overlay=0:(H-h)/2[v]")
+        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1330, hook_y=430)
     else:
         vf = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
               "boxblur=30:3,eq=brightness=-0.3[bg];[b]scale=1080:1300:force_original_aspect_ratio=increase,crop=1080:1300[game];[bg][game]overlay=0:300[v]")

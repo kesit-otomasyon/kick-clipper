@@ -132,6 +132,78 @@ def find(llm, frs: list[np.ndarray], known=None):
     return None
 
 
+def _same(a, b) -> bool:
+    """Do two boxes (x, y, w, h) cover mostly the same place?"""
+    ix = max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
+    both = ix * iy
+    return both > 0.5 * (a[2] * a[3] + b[2] * b[3] - both)
+
+
+def decide(rows: list[dict]):
+    """(kind, box) from the per-frame answers. The box is x, y, w, h in 0-1 and only for "overlay".
+    "whole" = show the full picture uncut: a video call, a page or video being watched, or a layout that
+    changes during the clip (one fixed webcam cut would show the wrong person or an empty room)."""
+    kinds = [r.get("layout") for r in rows]
+    if kinds.count("call") * 3 >= len(rows):
+        return "whole", None
+    boxes = []
+    for r in rows:
+        b = r.get("box_2d") or []
+        if r.get("layout") == "overlay" and len(b) == 4:
+            y0, x0, y1, x1 = (float(v) / 1000 for v in b)
+            if 0.08 < x1 - x0 < 0.7 and 0.08 < y1 - y0 < 0.7:
+                boxes.append((x0, y0, x1 - x0, y1 - y0))
+    if boxes:
+        best = max(([b for b in boxes if _same(a, b)] for a in boxes), key=len)
+        if len(best) * 3 >= len(rows) * 2:  # in the same place in at least two thirds of the clip
+            return "overlay", [float(v) for v in np.median(np.array(best), axis=0)]
+        return "whole", None
+    return ("whole" if kinds.count("screen") * 2 >= len(rows) else "none"), None
+
+
+def layout(llm, frs: list[np.ndarray]):
+    """How THIS clip looks: ("overlay", box), ("whole", None) or ("none", None). Raises when it cannot tell."""
+    if not frs:
+        raise ValueError("kare yok")
+    H, W = frs[0].shape[:2]
+    jpgs = [cv2.imencode(".jpg", cv2.resize(f, (960, int(960 * H / W))), [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+            for f in frs]
+    a = llm.json(f"""These {len(frs)} images are frames of one live stream clip, in time order. For EACH frame say the layout:
+"call" = a video call (Discord, Meet, Zoom): camera tiles of two or more different people next to each other, or one
+  caller's tile enlarged, or call buttons (red hang-up button) visible. Also when the streamer's own camera is one of the tiles.
+"overlay" = ONE webcam rectangle of the streamer (alone or friends in the same room) laid over a game, page or video.
+  People inside a video, page or call that is being watched are NOT the webcam.
+"screen" = no webcam; a web page, social media, chat, a video being watched, a menu or the desktop.
+"full" = no overlay; only a game, or one camera fills the whole picture.
+Answer JSON: {{"frames": [{{"layout": "...", "box_2d": [ymin, xmin, ymax, xmax]}}, ...]}} with exactly {len(frs)} entries;
+box_2d only for "overlay": the outer border of the webcam rectangle, normalized to 0-1000.""", images=jpgs, must_see=True)
+    rows = a if isinstance(a, list) else a.get("frames")
+    if not isinstance(rows, list) or len(rows) != len(frs) or not all(isinstance(r, dict) for r in rows):
+        raise ValueError("cevap eksik")
+    kind, box = decide(rows)
+    if kind != "overlay":
+        return kind, None
+    x, y, w, h = box
+    x0, y0, x1, y1 = _snap(frs, int(x * W), int(y * H), int((x + w) * W), int((y + h) * H))
+    box = [round(x0 / W, 3), round(y0 / H, 3), round((x1 - x0) / W, 3), round((y1 - y0) / H, 3)]
+    if people_in(frs, box) * 2 < len(frs):  # an empty chair on top is worse than no webcam on top
+        return "whole", None
+    return "overlay", box
+
+
+def for_clip(llm, raw: Path, last, log):
+    """What render needs for this clip: a box, "whole", or None (no webcam). Looked for on the clip itself: the box
+    from the 30-minute check can be old. When the look fails, `last` is used."""
+    try:
+        kind, box = layout(llm, frames([raw], per_video=6))
+    except Exception as e:
+        log(f"kesitin kamerası sorulamadı, son bilinen kullanılıyor: {type(e).__name__}: {e}")
+        return last
+    log(f"kesitin düzeni: {kind} {box or ''}")
+    return box if kind == "overlay" else "whole" if kind == "whole" else None
+
+
 def where(box) -> str:
     if not box:
         return "yok"
