@@ -382,7 +382,8 @@ class Worker:
             log(f"görüntü elendi ({sec} sn): {weak}")
             raw.unlink(missing_ok=True)
             return
-        final = render.render(raw, self.out / f"{stamp}.mp4", words, meta.get("hook", ""), who, self.cam)
+        final = render.render(raw, self.out / f"{stamp}.mp4", words, meta.get("hook", ""), who,
+                              cam.for_clip(self.llm, raw, self.cam, log))
         raw.unlink(missing_ok=True)
         try:
             visual = float(meta.get("visual", 5))

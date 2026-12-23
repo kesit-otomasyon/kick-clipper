@@ -130,7 +130,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"
 
 def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None) -> Path:
     dur = duration(src)
-    cam = (cam_box and known_cam(src, dur, cam_box)) or find_facecam(src, dur)
+    whole = cam_box == "whole"  # a video call or a page: nothing is cut off
+    cam = None if whole else known_cam(src, dur, cam_box) if cam_box else find_facecam(src, dur)
     ass = out.with_suffix(".ass")
     fonts = out.parent / "fonts"  # relative: Windows drive colons break the ass filter
     if not fonts.exists():
@@ -146,9 +147,15 @@ def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None) 
             gx = f"max(0,min((iw-1080)/2,{l:.4f}*iw-1080))"
         elif r < 0.5:
             gx = f"min(iw-1080,max((iw-1080)/2,{r:.4f}*iw))"
-        vf = (f"[0:v]split[a][b];[a]crop={w}:{h}:{x}:{y},scale=1080:700:force_original_aspect_ratio=increase,crop=1080:700[cam];"
-              f"[b]scale=1080:1220:force_original_aspect_ratio=increase,crop=1080:1220:'{gx}':0[game];[cam][game]vstack[v]")
-        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1380, hook_y=600)
+        # a row of several people (wide strip) keeps its shape: filling 1080x700 would cut off the outer ones
+        top = max(int(1080 * h / w) // 2 * 2, 200) if w > 2.2 * h else 700
+        vf = (f"[0:v]split[a][b];[a]crop={w}:{h}:{x}:{y},scale=1080:{top}:force_original_aspect_ratio=increase,crop=1080:{top}[cam];"
+              f"[b]scale=1080:{1920 - top}:force_original_aspect_ratio=increase,crop=1080:{1920 - top}:'{gx}':0[game];[cam][game]vstack[v]")
+        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1380, hook_y=top - 100 if top == 700 else top + 25)
+    elif whole:
+        vf = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+              "boxblur=30:3,eq=brightness=-0.3[bg];[b]scale=1080:-2[all];[bg][all]overlay=0:(H-h)/2[v]")
+        write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1330, hook_y=430)
     else:
         vf = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
               "boxblur=30:3,eq=brightness=-0.3[bg];[b]scale=1080:1300:force_original_aspect_ratio=increase,crop=1080:1300[game];[bg][game]overlay=0:300[v]")

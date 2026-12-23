@@ -14,12 +14,15 @@ class LLM:
         if os.getenv("GROQ_API_KEY"):
             self.chain.insert(1, ("groq", cfg["llm"]["groq"]))
 
-    def json(self, prompt: str, images: list[bytes] | None = None) -> dict:
-        """images (JPEG bytes) are shown to Gemini; the Groq fallback sees only the text."""
+    def json(self, prompt: str, images: list[bytes] | None = None, must_see: bool = False) -> dict:
+        """must_see: never ask the text-only fallback (it would invent an answer about a picture).
+        images (JPEG bytes) are shown to Gemini; the Groq fallback sees only the text."""
         errors = []
         chain = self.chain
         if images:  # only Gemini can see: try every Gemini model before the text-only fallback
             chain = [x for x in chain if x[0] == "gemini"] + [x for x in chain if x[0] != "gemini"]
+        if must_see:
+            chain = [x for x in chain if x[0] == "gemini"]
         for provider, model in chain:
             for _ in range(2):
                 try:
