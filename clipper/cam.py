@@ -21,6 +21,13 @@ def frames(videos: list[Path], per_video: int = 1) -> list[np.ndarray]:
             if n > 0:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, int((k + 0.5) / per_video * n))
             ok, fr = cap.read()
+            if not ok and n > 0:  # some streams' raw pieces cannot be jumped into: walk to the frame from the start
+                cap.release()
+                cap = cv2.VideoCapture(str(v))
+                for _ in range(int((k + 0.5) / per_video * n)):
+                    if not cap.grab():
+                        break
+                ok, fr = cap.read()
             if ok:
                 out.append(fr)
         cap.release()
