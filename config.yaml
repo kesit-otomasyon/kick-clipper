@@ -72,7 +72,7 @@ llm:
 
 # Yabancı yayıncılar -> ayrı İngilizce kanal (şu anki Screen Secrets). Burada yazmayan her ayar yukarıdakiyle aynıdır.
 abroad:
-  enabled: false                # kullanıcı "başlat" deyince true (credentials/token_abroad.json + YT_TOKEN_ABROAD gerekir)
+  enabled: true                 # 24 Aralık 2026: açıldı (durdurmak için false)
   lang: en
   youtube_channel: abroad
   follow_category: true         # yayın ortasında kumara geçilirse kesit alma, dönünce devam et
