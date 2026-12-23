@@ -101,7 +101,9 @@ def _clean(text: str, lang: str = "tr") -> str:
     return tr_upper(text) if lang == "tr" else text.upper()
 
 
-def write_ass(words, hook, credit, dur, path, cap_y, hook_y, lang="tr"):
+def write_ass(words, hook, credit, dur, path, cap_y, hook_y, lang="tr", credit_y=None):
+    # credit_y: under the webcam, on a dark label and after the hook (at the bottom it lands on the game's own texts)
+    place = "3,10,0,8,60,60," + str(credit_y) if credit_y else "1,4,2,2,60,60,90"
     lines = [f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -111,12 +113,12 @@ PlayResY: 1920
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Hook,Anton,96,&H00FFFFFF,&H00FFFFFF,&H00000000,&HB4000000,0,0,0,0,100,100,0,0,3,14,0,8,60,60,{hook_y},1
 Style: Cap,Anton,100,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,9,3,8,50,50,{cap_y},1
-Style: Credit,Anton,50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,4,2,2,60,60,90,1
+Style: Credit,Anton,50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,{place},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text""",
              f"Dialogue: 0,{_t(0)},{_t(min(dur, 4.5))},Hook,,0,0,0,,{_clean(hook, lang)}",
-             f"Dialogue: 0,{_t(0)},{_t(dur)},Credit,,0,0,0,,{_clean(credit, lang)}"]
+             f"Dialogue: 0,{_t(min(dur, 4.5) if credit_y else 0)},{_t(dur)},Credit,,0,0,0,,{_clean(credit, lang)}"]
 
     def flush(chunk):
         after = words.index(chunk[-1]) + 1
@@ -202,7 +204,7 @@ def render(src: Path, out: Path, words, hook: str, streamer: str, cam_box=None, 
         vf = (f"[0:v]split[a][b];[a]crop={w}:{h}:{x}:{y},scale=1080:{top}:force_original_aspect_ratio=increase,crop=1080:{top}[cam];"
               f"[b]scale=1080:{1920 - top}:force_original_aspect_ratio=increase,crop=1080:{1920 - top}:'{gx}':0[game];[cam][game]vstack[v]")
         write_ass(words, hook, f"KICK: {streamer}", dur, ass, cap_y=1380, hook_y=top - 100 if top == 700 else top + 25,
-                  lang=lang)
+                  lang=lang, credit_y=top + 25)
     elif whole:
         vf = ("[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
               "boxblur=30:3,eq=brightness=-0.3[bg];[b]scale=1080:-2[all];[bg][all]overlay=0:(H-h)/2[v]")
