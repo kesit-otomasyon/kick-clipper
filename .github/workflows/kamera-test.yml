@@ -1,0 +1,17 @@
+name: Kamera test
+on:
+  push:
+    branches: [kamera-duzeltme]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install -q numpy opencv-python-headless requests pyyaml
+      - env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python -m clipper.cam_test
