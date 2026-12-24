@@ -68,6 +68,27 @@ def _snap(frs, x0, y0, x1, y1):
         y1 = best(gy[:, xa:xb].mean(axis=1), y1, y1 - tol_y, y1 + tol_y)
     else:
         y1 = H
+
+    # A little taller than 16:9: a stronger line of the game above or below was taken for the border, and a strip of
+    # game stays on the webcam. Cut to 16:9, but only where a still line really is.
+    want = round((x1 - x0) * 9 / 16)
+    if want * 1.02 < y1 - y0 < want * 1.25:
+        prof, near = gy[:, max(x0, 0):min(x1, W)].mean(axis=1), max(int(H * 0.008), 3)
+
+        def line(y):
+            """(strength against its surroundings, exact place) of the strongest line close to y."""
+            lo, hi = max(y - near, 0), min(y + near, len(prof))
+            around = prof[max(y - tol_y, 0):min(y + tol_y, len(prof))]
+            if hi - lo < 2:
+                return 0.0, y
+            k = int(np.argmax(prof[lo:hi]))
+            return float(prof[lo + k] / (np.median(around) + 1e-3)), lo + k + 1
+
+        top, bottom = line(y1 - want), line(y0 + want)
+        if top[0] > 2.5 and (y1 == H or top[0] >= bottom[0]):
+            y0 = top[1]
+        elif bottom[0] > 2.5 and y1 != H:
+            y1 = bottom[1]
     return x0, y0, x1, y1
 
 
